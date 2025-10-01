@@ -1,0 +1,231 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <RTClib.h>
+#include <Keypad.h>
+#include <Servo.h>
+
+// LCD Setup
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// RTC DS3231 Setup
+RTC_DS3231 rtc;
+const bool SET_RTC_TIME = false; // Set to true only once if you need to update RTC time
+
+// Servo Motor Setup
+Servo foodServo;
+#define SERVO_PIN 11
+
+// Keypad Setup
+const byte ROWS = 4;
+const byte COLS = 3;
+char keys[ROWS][COLS] = {
+  {'1', '2', '3'},
+  {'4', '5', '6'},
+  {'7', '8', '9'},
+  {'*', '0', '#'}
+};
+byte rowPins[ROWS] = {9, 8, 7, 6}; // R1, R2, R3, R4
+byte colPins[COLS] = {5, 4, 3};    // C1, C2, C3
+Keypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
+
+// Feeding Time Variables
+int feedTimes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+bool timeSet = false;
+
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
+  lcd.begin();
+  lcd.backlight();
+
+  if (!rtc.begin()) {
+    lcd.setCursor(0, 0);
+    lcd.print("RTC NOT FOUND!");
+    while (1);
+  }
+
+  if (SET_RTC_TIME) {
+    rtc.adjust(DateTime(2025, 4, 6, 9, 30, 0)); // Set time manually
+  }
+
+  if (rtc.lostPower()) {
+    lcd.setCursor(0, 0);
+    lcd.print("RTC Reset!");
+    rtc.adjust(DateTime(2025, 4, 6, 12, 0, 0));
+  }
+
+  // Display current RTC time for verification
+  DateTime now = rtc.now();
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Current Time:");
+  lcd.setCursor(0, 1);
+  printTime(now.hour(), now.minute());
+  delay(5000);  // Display for 5 seconds
+  lcd.clear();
+
+  foodServo.attach(SERVO_PIN);
+  foodServo.write(0);
+
+  // Now get feeding times
+  getFeedingTimes();
+}
+
+
+void loop() {
+  DateTime now = rtc.now();
+  int currentHour = now.hour();
+  int currentMinute = now.minute();
+
+  lcd.setCursor(0, 0);
+  lcd.print("Real Time: ");
+  printTime(currentHour, currentMinute);
+  lcd.print("    "); // Clear trailing chars
+
+  int nextFeedHour, nextFeedMinute;
+  findNextFeedingTime(currentHour, currentMinute, nextFeedHour, nextFeedMinute);
+  lcd.setCursor(0, 1);
+  lcd.print("Feed Time: ");
+  printTime(nextFeedHour, nextFeedMinute);
+  lcd.print("    ");
+
+  for (int i = 0; i < 3; i++) {
+    if (currentHour == feedTimes[i][0] && currentMinute == feedTimes[i][1]) {
+      dispenseFood(currentHour, currentMinute);
+      delay(60000);
+    }
+  }
+
+  delay(1000);
+}
+
+void printTime(int hour, int minute) {
+  if (hour < 10) lcd.print("0");
+  lcd.print(hour);
+  lcd.print(":");
+  if (minute < 10) lcd.print("0");
+  lcd.print(minute);
+}
+
+void findNextFeedingTime(int currentHour, int currentMinute, int &nextHour, int &nextMinute) {
+  nextHour = -1;
+  nextMinute = -1;
+  int minDiff = 1440;
+  int currentTimeMinutes = currentHour * 60 + currentMinute;
+
+  for (int i = 0; i < 3; i++) {
+    if (feedTimes[i][0] >= 0) {
+      int feedTimeMinutes = feedTimes[i][0] * 60 + feedTimes[i][1];
+      int diff = (feedTimeMinutes - currentTimeMinutes + 1440) % 1440;
+      if (diff > 0 && diff < minDiff) {
+        minDiff = diff;
+        nextHour = feedTimes[i][0];
+        nextMinute = feedTimes[i][1];
+      }
+    }
+  }
+
+  if (nextHour == -1) {
+    nextHour = feedTimes[0][0];
+    nextMinute = feedTimes[0][1];
+  }
+}
+
+void getFeedingTimes() {
+  lcd.clear();
+  for (int i = 0; i < 3; i++) {
+    lcd.setCursor(0, 0);
+    lcd.print("Set Feed Time ");
+    lcd.print(i + 1);
+    lcd.setCursor(0, 1);
+    lcd.print("HH:MM : ");
+
+    char inputTime[4] = {'\0', '\0', '\0', '\0'};
+    int index = 0;
+
+    while (index < 4) {
+            char key = keypad.getKey();
+            if (key && key >= '0' && key <= '9') {
+                inputTime[index] = key;
+
+                if (index < 2) {
+                    lcd.setCursor(8 + index, 1);
+                } else {
+                    lcd.setCursor(9 + index, 1);
+                }
+
+                lcd.print(key);
+                index++;
+
+                if (index == 2) {
+                    lcd.setCursor(10, 1);
+                    lcd.print(":");
+                }
+            }
+    }
+    int hour = (inputTime[0] - '0') * 10 + (inputTime[1] - '0');
+    int minute = (inputTime[2] - '0') * 10 + (inputTime[3] - '0');
+
+    if (hour >= 0 && hour < 24 && minute >= 0 && minute < 60) {
+      feedTimes[i][0] = hour;
+      feedTimes[i][1] = minute;
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print("Time Saved:");
+      printTime(hour, minute);
+      delay(1500);
+    } else {
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print("Invalid Time!");
+      lcd.setCursor(0, 1);
+      lcd.print("Try Again");
+      delay(2000);
+      i--;
+    }
+    lcd.clear();
+  }
+
+  lcd.setCursor(0, 0);
+  lcd.print("All Times Set!");
+  delay(2000);
+  lcd.clear();
+}
+
+void dispenseFood(int hour, int minute) {
+  // Show feeding start time
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Feeding Now!");
+  lcd.setCursor(0, 1);
+  printTime(hour, minute);
+  delay(2000);
+
+  // Rotate servo
+  foodServo.write(180);
+  delay(2000);
+  foodServo.write(0);
+
+  // Show done message
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Feeding Done!");
+  delay(1500);
+
+  // Refresh time and next feeding time
+  DateTime now = rtc.now();
+  int currentHour = now.hour();
+  int currentMinute = now.minute();
+
+  int nextFeedHour, nextFeedMinute;
+  findNextFeedingTime(currentHour, currentMinute, nextFeedHour, nextFeedMinute);
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Real Time: ");
+  printTime(currentHour, currentMinute);
+  lcd.setCursor(0, 1);
+  lcd.print("Feed Time: ");
+  printTime(nextFeedHour, nextFeedMinute);
+
+}
